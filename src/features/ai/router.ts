@@ -4,8 +4,29 @@ import {
   isAuthorizedCronRequest,
   sendQueueWithRetry,
 } from "../../core/utils";
+import {
+  withEdgeCache,
+  EDGE_CACHE_TTL_SECONDS,
+  PUBLIC_HTML_CACHE_CONTROL,
+} from "../../core/cache";
 
 export const aiRouter = new Router();
+export const SEARCH_MAX_PAGE = 50;
+
+let summarizedTopicsIndexEnsured = false;
+
+async function ensureSummarizedTopicsIndex(env: Env): Promise<void> {
+  if (summarizedTopicsIndexEnsured) return;
+  summarizedTopicsIndexEnsured = true;
+  try {
+    await env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_topics_summarized_updated ON topics(updated_at DESC, id, title, keywords, last_summarized_count) WHERE last_summarized_count >= 2"
+    ).run();
+  } catch (e) {
+    summarizedTopicsIndexEnsured = false;
+    console.warn("[AI] Failed to ensure idx_topics_summarized_updated:", e);
+  }
+}
 
 export interface HybridSearchResult {
   topics: any[];
@@ -22,107 +43,124 @@ export async function searchTopicsHybrid(
   query: string | null,
   page: number = 1,
   pageSize: number = 20,
-  sortByArticleCount: boolean = false
+  sortByArticleCount: boolean = false,
+  ctx?: ExecutionContext
 ): Promise<HybridSearchResult> {
-  const safePage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1;
+  const safePage =
+    Number.isFinite(page) && page > 0
+      ? Math.min(Math.floor(page), SEARCH_MAX_PAGE)
+      : 1;
   const offset = (safePage - 1) * pageSize;
   const q = query?.trim() || null;
 
-  let rawTopics: any[] = [];
+  const runSearch = async (): Promise<HybridSearchResult> => {
+    let rawTopics: any[] = [];
 
-  if (q) {
-    // 1. Embed query for semantic search
-    const embedRes = await env.AI.run(env.EMBEDDING_MODEL, { text: [q] });
-    const vector = embedRes.data[0];
+    if (q) {
+      // 1. Embed query for semantic search
+      const embedRes = await env.AI.run(env.EMBEDDING_MODEL, { text: [q] });
+      const vector = embedRes.data[0];
 
-    // 2. Vectorize semantic search
-    const semanticRes = await env.VECTORIZE.query(vector, { topK: 20, returnMetadata: "none" });
-    const semanticIds = semanticRes.matches
-      .filter((m: any) => m.score > 0.5)
-      .map((m: any) => parseInt(m.id, 10));
+      // 2. Vectorize semantic search
+      const semanticRes = await env.VECTORIZE.query(vector, { topK: 20, returnMetadata: "none" });
+      const semanticIds = semanticRes.matches
+        .filter((m: any) => m.score > 0.5)
+        .map((m: any) => parseInt(m.id, 10));
 
-    // 3. Hybrid query: semantic IDs + keyword LIKE in one D1 query (with pagination)
-    const semanticPlaceholders =
-      semanticIds.length > 0 ? semanticIds.map(() => "?").join(",") : null;
+      // 3. Hybrid query: semantic IDs + keyword LIKE in one D1 query (with pagination)
+      const semanticPlaceholders =
+        semanticIds.length > 0 ? semanticIds.map(() => "?").join(",") : null;
 
-    const whereClause = semanticPlaceholders
-      ? `t.id IN (${semanticPlaceholders}) OR (t.updated_at >= datetime('now', '-14 days') AND (t.title LIKE ? OR t.keywords LIKE ?))`
-      : `t.updated_at >= datetime('now', '-14 days') AND (t.title LIKE ? OR t.keywords LIKE ?)`;
+      const whereClause = semanticPlaceholders
+        ? `t.id IN (${semanticPlaceholders}) OR (t.updated_at >= datetime('now', '-14 days') AND (t.title LIKE ? OR t.keywords LIKE ?))`
+        : `t.updated_at >= datetime('now', '-14 days') AND (t.title LIKE ? OR t.keywords LIKE ?)`;
 
-    const bindParams = semanticPlaceholders
-      ? [...semanticIds, `%${q}%`, `%${q}%`, pageSize + 1, offset]
-      : [`%${q}%`, `%${q}%`, pageSize + 1, offset];
+      const bindParams = semanticPlaceholders
+        ? [...semanticIds, `%${q}%`, `%${q}%`, pageSize + 1, offset]
+        : [`%${q}%`, `%${q}%`, pageSize + 1, offset];
 
-    const { results } = await env.DB.prepare(`
-      SELECT t.id, t.title, t.keywords, t.updated_at,
-             MAX(t.last_summarized_count, 1) as article_count
-      FROM topics t
-      WHERE ${whereClause}
-      ORDER BY t.updated_at DESC
-      LIMIT ? OFFSET ?
-    `)
-      .bind(...bindParams)
-      .all();
+      const { results } = await env.DB.prepare(`
+        SELECT t.id, t.title, t.keywords, t.updated_at,
+               MAX(t.last_summarized_count, 1) as article_count
+        FROM topics t
+        WHERE ${whereClause}
+        ORDER BY t.updated_at DESC
+        LIMIT ? OFFSET ?
+      `)
+        .bind(...bindParams)
+        .all();
 
-    rawTopics = results || [];
-  } else {
-    // Latest summarized topics when no query is provided
-    const { results } = await env.DB.prepare(`
-      SELECT t.id, t.title, t.keywords, t.updated_at,
-             MAX(t.last_summarized_count, 1) as article_count
-      FROM topics t
-      WHERE t.last_summarized_count >= 2
-      ORDER BY t.updated_at DESC
-      LIMIT ? OFFSET ?
-    `)
-      .bind(pageSize + 1, offset)
-      .all();
+      rawTopics = results || [];
+    } else {
+      // Latest summarized topics when no query is provided
+      await ensureSummarizedTopicsIndex(env);
+      const { results } = await env.DB.prepare(`
+        SELECT t.id, t.title, t.keywords, t.updated_at,
+               MAX(t.last_summarized_count, 1) as article_count
+        FROM topics t
+        WHERE t.last_summarized_count >= 2
+        ORDER BY t.updated_at DESC
+        LIMIT ? OFFSET ?
+      `)
+        .bind(pageSize + 1, offset)
+        .all();
 
-    rawTopics = results || [];
-  }
+      rawTopics = results || [];
+    }
 
-  const hasMore = rawTopics.length > pageSize;
-  const topics = hasMore ? rawTopics.slice(0, pageSize) : rawTopics;
+    const hasMore = rawTopics.length > pageSize && safePage < SEARCH_MAX_PAGE;
+    const topics = rawTopics.slice(0, pageSize);
 
-  const newsByTopic: Record<number, any[]> = {};
-  if (topics.length > 0) {
-    const topicIds = topics.map((t) => t.id);
-    const newsPlaceholders = topicIds.map(() => "?").join(",");
-    const { results: news } = await env.DB.prepare(`
-      SELECT n.id, n.title, n.url, n.published_at, n.created_at, s.name as source_name, nt.topic_id
-      FROM news n
-      JOIN sources s ON n.source_id = s.id
-      JOIN news_topics nt ON n.id = nt.news_id
-      WHERE nt.topic_id IN (${newsPlaceholders})
-      ORDER BY COALESCE(n.published_at, n.created_at) DESC
-    `)
-      .bind(...topicIds)
-      .all();
+    const newsByTopic: Record<number, any[]> = {};
+    if (topics.length > 0) {
+      const topicIds = topics.map((t) => t.id);
+      const newsPlaceholders = topicIds.map(() => "?").join(",");
+      const { results: news } = await env.DB.prepare(`
+        SELECT n.id, n.title, n.url, n.published_at, n.created_at, s.name as source_name, nt.topic_id
+        FROM news n
+        JOIN sources s ON n.source_id = s.id
+        JOIN news_topics nt ON n.id = nt.news_id
+        WHERE nt.topic_id IN (${newsPlaceholders})
+        ORDER BY COALESCE(n.published_at, n.created_at) DESC
+      `)
+        .bind(...topicIds)
+        .all();
 
-    for (const item of news ?? []) {
-      const tid = item.topic_id as number;
-      if (!newsByTopic[tid]) newsByTopic[tid] = [];
-      if (newsByTopic[tid].length < 5) {
-        newsByTopic[tid].push(item);
+      for (const item of news ?? []) {
+        const tid = item.topic_id as number;
+        if (!newsByTopic[tid]) newsByTopic[tid] = [];
+        if (newsByTopic[tid].length < 5) {
+          newsByTopic[tid].push(item);
+        }
+      }
+
+      if (sortByArticleCount) {
+        topics.sort((a, b) => ((b.article_count as number) || 0) - ((a.article_count as number) || 0));
       }
     }
 
-    if (sortByArticleCount) {
-      topics.sort((a, b) => ((b.article_count as number) || 0) - ((a.article_count as number) || 0));
-    }
+    return { topics, newsByTopic, hasMore };
+  };
+
+  if (!q && !sortByArticleCount) {
+    const cacheKey = `https://hy3n4.news/__cache/d1/search-latest/v1?page=${safePage}&limit=${pageSize}`;
+    return withEdgeCache<HybridSearchResult>(cacheKey, EDGE_CACHE_TTL_SECONDS, ctx, runSearch);
   }
 
-  return { topics, newsByTopic, hasMore };
+  return runSearch();
 }
 
 // --- GET /api/search : Hybrid Topic Search JSON API (Semantic + Keyword) ---
-aiRouter.get("/api/search", async (request, env) => {
+aiRouter.get("/api/search", async (request, env, ctx) => {
   const url = new URL(request.url);
   const q = url.searchParams.get("q")?.trim() || null;
   const rawPage = parseInt(url.searchParams.get("page") || "1", 10);
-  const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
+  const page =
+    Number.isFinite(rawPage) && rawPage > 0
+      ? Math.min(Math.floor(rawPage), SEARCH_MAX_PAGE)
+      : 1;
 
-  const { topics, newsByTopic, hasMore } = await searchTopicsHybrid(env, q, page, 20, Boolean(q));
+  const { topics, newsByTopic, hasMore } = await searchTopicsHybrid(env, q, page, 20, Boolean(q), ctx);
 
   const payload = {
     query: q,
@@ -150,12 +188,15 @@ aiRouter.get("/api/search", async (request, env) => {
     })),
   };
 
-  return new Response(JSON.stringify(payload, null, 2), {
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
-    },
-  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+  };
+  if (!q) {
+    headers["Cache-Control"] = PUBLIC_HTML_CACHE_CONTROL;
+  }
+
+  return new Response(JSON.stringify(payload, null, 2), { headers });
 });
 
 aiRouter.get("/___force-ai-update", async (request, env) => {

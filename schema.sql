@@ -79,6 +79,11 @@ CREATE INDEX IF NOT EXISTS idx_news_topics_news_topic ON news_topics(news_id, to
 -- Covering Index for Topic Discovery (WHERE updated_at / SELECT id, title)
 CREATE INDEX IF NOT EXISTS idx_topics_recent_full ON topics(updated_at DESC, id, title);
 
+-- Covering partial index for Latest Summarized Topics (/search, /api/search when q is empty, and hot topics)
+CREATE INDEX IF NOT EXISTS idx_topics_summarized_updated
+  ON topics(updated_at DESC, id, title, keywords, last_summarized_count)
+  WHERE last_summarized_count >= 2;
+
 -- User Feedbacks: Survey popup responses
 CREATE TABLE IF NOT EXISTS feedbacks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

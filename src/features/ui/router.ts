@@ -9,7 +9,7 @@ import {
   withEdgeCache,
 } from "../../core/cache";
 import { stripBlogDatePrefix } from "../blog/service";
-import { searchTopicsHybrid } from "../ai/router";
+import { searchTopicsHybrid, SEARCH_MAX_PAGE } from "../ai/router";
 import {
   renderHTML,
   renderNewsBoard,
@@ -601,14 +601,17 @@ uiRouter.get("/api/trends", async (_request, env, ctx) => {
   });
 });
 
-uiRouter.get("/search", async (request, env) => {
+uiRouter.get("/search", async (request, env, ctx) => {
   const url = new URL(request.url);
   const q = url.searchParams.get("q")?.trim() || null;
   const rawPage = parseInt(url.searchParams.get("page") || "1", 10);
-  const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
+  const page =
+    Number.isFinite(rawPage) && rawPage > 0
+      ? Math.min(Math.floor(rawPage), SEARCH_MAX_PAGE)
+      : 1;
   const user = await getSessionUser(request, env);
 
-  const { topics, newsByTopic, hasMore } = await searchTopicsHybrid(env, q, page, 20);
+  const { topics, newsByTopic, hasMore } = await searchTopicsHybrid(env, q, page, 20, false, ctx);
 
   const content = renderSearchResults(q, topics, newsByTopic, page, hasMore);
   const searchTitle = q ? `"${q}" 뉴스 토픽 검색 결과 | 하이에나뉴스` : "최신 뉴스 토픽 목록 | 하이에나뉴스";
@@ -619,7 +622,7 @@ uiRouter.get("/search", async (request, env) => {
     ? `/search?q=${encodeURIComponent(q)}${page > 1 ? `&page=${page}` : ""}`
     : `/search${page > 1 ? `?page=${page}` : ""}`;
 
-  return new Response(
+  const response = new Response(
     renderHTML(content, user?.username || null, {
       title: searchTitle,
       description: searchDescription,
@@ -630,6 +633,18 @@ uiRouter.get("/search", async (request, env) => {
       headers: { "Content-Type": "text/html; charset=utf-8" },
     }
   );
+
+  if (!q) {
+    const isLocalhost = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    if (user || isLocalhost) {
+      response.headers.set("Cache-Control", "private, no-cache");
+    } else {
+      response.headers.set("Cache-Control", PUBLIC_HTML_CACHE_CONTROL);
+      response.headers.set("Vary", "Cookie");
+    }
+  }
+
+  return response;
 });
 
 uiRouter.get("/", async (request, env, ctx) => {

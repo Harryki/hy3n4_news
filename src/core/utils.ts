@@ -99,13 +99,16 @@ export function formatKstShortTime(utcStr: string | null | undefined): string {
 }
 
 const BOT_UA_REGEX =
-  /bot|crawl|spider|slurp|archiver|scrap|curl|wget|python|aiohttp|httpx|axios|node-fetch|undici|go-http-client|java|okhttp|libwww|perl|ruby|php|headless|phantom|puppeteer|playwright|selenium|facebookexternalhit|facebot|mediapartners|adsbot|apis-google|googleother|google-inspectiontool|google-extended|bingpreview|bytespider|gptbot|oai-searchbot|chatgpt|claudebot|anthropic|perplexity|ccbot|yandex|baiduspider|duckduckbot|sogou|exabot|ia_archiver|semrush|ahrefs|mj12bot|dotbot|petalbot|applebot|yeti|daum|naverbot|kakaotalk-scrap|telegrambot|twitterbot|discordbot|slackbot|whatsapp|linkedinbot/i;
+  /bot|crawl|spider|slurp|archiver|scrap|curl|wget|python|aiohttp|httpx|axios|node-fetch|undici|go-http-client|java|okhttp|libwww|perl|ruby|php|headless|phantom|puppeteer|playwright|selenium|facebookexternalhit|facebot|mediapartners|adsbot|apis-google|googleother|google-inspectiontool|google-extended|bingpreview|bytespider|gptbot|oai-searchbot|chatgpt|claudebot|anthropic|perplexity|ccbot|yandex|baiduspider|duckduckbot|sogou|exabot|ia_archiver|semrush|ahrefs|mj12bot|dotbot|petalbot|applebot|yeti|daum|naverbot|kakaotalk-scrap|telegrambot|twitterbot|discordbot|slackbot|whatsapp|linkedinbot|meta-externalagent|amazonbot|barkrowler|dataforseo|lighthouse|pagespeed|screaming frog|zgrab|censys|masscan|scrapy|httpclient/i;
 
 /**
  * Checks if a request is a genuine human top-level browser navigation
- * (filters out bots, crawlers, headless scrapers, and link prefetchers).
+ * (filters out bots, crawlers, headless scrapers, Tor, and link prefetchers).
  */
-export function isHumanBrowserNavigation(request: Request): boolean {
+export function isHumanBrowserNavigation(
+  request: Request,
+  options: { requireSameOrigin?: boolean } = {}
+): boolean {
   if (request.method !== "GET") return false;
 
   const ua = request.headers.get("user-agent") || "";
@@ -129,9 +132,47 @@ export function isHumanBrowserNavigation(request: Request): boolean {
     return false;
   }
 
-  const secFetchMode = request.headers.get("sec-fetch-mode");
-  if (secFetchMode && secFetchMode !== "navigate") {
+  const cfCountry = (request as Request & { cf?: { country?: string } }).cf?.country;
+  if (cfCountry === "T1") {
     return false;
+  }
+
+  if (!(request.headers.get("accept-language") || "").trim()) {
+    return false;
+  }
+
+  const secFetchMode = request.headers.get("sec-fetch-mode");
+  if (secFetchMode !== "navigate") {
+    return false;
+  }
+
+  const secFetchDest = request.headers.get("sec-fetch-dest");
+  if (secFetchDest !== "document") {
+    return false;
+  }
+
+  const secFetchUser = request.headers.get("sec-fetch-user");
+  if (secFetchUser && secFetchUser !== "?1") {
+    return false;
+  }
+
+  if (options.requireSameOrigin) {
+    if (request.headers.get("sec-fetch-site") !== "same-origin") {
+      return false;
+    }
+
+    const referer = request.headers.get("referer");
+    if (!referer) {
+      return false;
+    }
+
+    try {
+      if (new URL(referer).origin !== new URL(request.url).origin) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
 
   return true;

@@ -437,7 +437,7 @@ export function renderNewsBoard(news: any[], sort: "latest" | "views" = "views")
       rowsHtml += `
         <li class="board-row">
           <div class="board-col-title">
-            <a href="/go/${item.id}" rel="nofollow" target="_blank" class="board-title${isHot ? " is-viewed" : ""}">${escapeHtml(item.title)}</a>
+            <a href="/go/${item.id}" rel="nofollow noopener" target="_blank" class="board-title${isHot ? " is-viewed" : ""}">${escapeHtml(item.title)}</a>
             ${tagsText ? `<span class="board-tags">${tagsText}</span>` : ""}
           </div>
           <div class="board-col-meta">
@@ -618,7 +618,7 @@ export function renderSearchResults(query: string | null, topics: any[], newsByT
                     <ul class="search-news-list">
                         ${topicNews.map((n: any) => `
                             <li>
-                                <a href="/go/${n.id}" target="_blank" class="search-news-link">${escapeHtml(n.title)}</a>
+                                <a href="/go/${n.id}" rel="nofollow noopener" target="_blank" class="search-news-link">${escapeHtml(n.title)}</a>
                                 <div class="search-news-meta">${n.source_name} · ${getRelativeTime(n.published_at, n.created_at)}</div>
                             </li>
                         `).join('')}
@@ -667,7 +667,7 @@ export function renderWideNewsList(news: any[]) {
     html += `
         <li class="news-item" style="border-bottom: 1px dashed rgba(87,53,43,0.2); padding: 16px 0;">
           <div class="news-content">
-            <a href="/go/${item.id}" target="_blank" class="news-title">
+            <a href="/go/${item.id}" rel="nofollow noopener" target="_blank" class="news-title">
               <span style="font-weight: ${titleWeight};">${item.title}</span>${fireHtml}
             </a>
             <div class="news-meta">
@@ -792,7 +792,7 @@ export function renderTopicTimeline(
         ? `<span style="display: inline-block; font-size: 12px; color: var(--secondary); background: rgba(87, 53, 43, 0.1); padding: 2px 8px; border-radius: 4px; margin-right: 8px; flex-shrink: 0; font-weight: 600;">${escapeHtml(humanTime)}</span>`
         : "";
       const linkHtml = m.news_id
-        ? ` <a href="/go/${m.news_id}" target="_blank" rel="nofollow" style="font-size: 11px; color: var(--accent); text-decoration: none; margin-left: 6px; white-space: nowrap;">[관련기사 ↗]</a>`
+        ? ` <a href="/go/${m.news_id}" target="_blank" rel="nofollow noopener" style="font-size: 11px; color: var(--accent); text-decoration: none; margin-left: 6px; white-space: nowrap;">[관련기사 ↗]</a>`
         : "";
 
       return `

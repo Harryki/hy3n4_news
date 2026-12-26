@@ -916,7 +916,7 @@ uiRouter.get(/^\/go\/(\d+)$/, async (request, env, ctx, match) => {
   if (!news) return new Response("Not Found", { status: 404 });
 
   // Only increment view_count and invalidate board cache for genuine human browser navigations
-  if (isHumanBrowserNavigation(request)) {
+  if (isHumanBrowserNavigation(request, { requireSameOrigin: true })) {
     ctx.waitUntil(
       (async () => {
         try {
@@ -930,5 +930,12 @@ uiRouter.get(/^\/go\/(\d+)$/, async (request, env, ctx, match) => {
     );
   }
 
-  return new Response(null, { status: 302, headers: { Location: news.url } });
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: news.url,
+      "X-Robots-Tag": "noindex, nofollow",
+      "Cache-Control": "private, no-store",
+    },
+  });
 });
